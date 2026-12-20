@@ -4,6 +4,17 @@
 #
 #    Created by Antonio Matraia (IU5JAE) on 20/02/2021.
 #    Copyright 2021 Antonio Matraia (IU5JAE). All rights reserved.
+#    Modified by HP3ICC, 2026-12-20. Changes from the original version 20260414:
+
+#    - Late entry: accept transmissions that arrive without the header frame
+#      (FI=0). The SharkRF openSPOT1 starts directly with voice frames (FI=1),
+#      so its transmissions were silently ignored. The stream now opens on the
+#      first frame when the frame counter is 0, or after 3 frames otherwise.
+#      A late entry never interrupts a stream already active on the DG-ID.
+#    - DG-ID change also works for transmissions without a header.
+#    - Log YSFD frames received without a header or with an invalid length.
+#    - Log the gateway IP address and port when a stream is opened.
+#    - Wild-PTT protection disabled (ckeck_wild_ptt returns immediately).
 
 #    This program is free software: you can redistribute it and/or modify
 #    it under the terms of the GNU General Public License as published by
@@ -1043,6 +1054,10 @@ def RunServer(config):
     time_start = time.time()
     
     
+    diag_len = {}      # last log time of wrong length frames, by address
+    late_cnt = {}      # gateway id -> [frames without stream, last frame time, collision]
+    LATE_FRAMES = 3    # frames needed to open if the first one was lost
+
     while True:
       try:                                       # protection from errors in infinite loop
             data_ns, addr, sock = recvPackets.get()    # blocked if queue is empty
@@ -1125,6 +1140,11 @@ def RunServer(config):
                   clients.remove(c)
                   break
               
+            if ((cmd == b'YSFD') and (len(data) != 155)):
+              if (time.time() - diag_len.get(addr, 0) > 5):
+                diag_len[addr] = time.time()
+                printlog(1, 'YSFD frame discarded from ' + addr[0] + ':' + str(addr[1]) + ' invalid length ' + str(len(data)))
+
             if ((cmd == b'YSFD') and (len(data) == 155)):
               #print(data)                                     
               ba_data = bytearray(data)
@@ -1163,6 +1183,38 @@ def RunServer(config):
                     DT = ysffich.getDT()
                     SQL = ysffich.getSQ()
                     dch = ''
+                    # late entry: voice frames received without the header frame
+                    # (the openSPOT1 never sends it: starts with FI=1, FN=1, counter 0)
+                    late = False
+                    late_chg = False
+                    busy_other = (dgid_busy and (gw_tx[8] != dgid_local))
+                    if ((FI == 1) and (tx[0] == 0)):
+                      lc = late_cnt.get(gw_tx[4], [0, 0, False])
+                      if ((time.time() - lc[1]) > 1.5):
+                        lc = [0, 0, False]
+                        printlog(1, 'YSFD without header from ' + data[14:24].decode().strip().ljust(10) + ' at ' + gw_tx[2].ljust(10) + ' DT:' + str(DT) + ' FN/FT:' + str(FN) + '/' + str(FT) + ' SQ:' + str(SQL) + ' DG-ID:' + str(gw_tx[8]) + ' busy:' + str(busy_other))
+                      if busy_other:
+                        lc[2] = True             # collision: never enter in the middle of this PTT
+                      lc[0] += 1
+                      lc[1] = time.time()
+                      late_cnt[gw_tx[4]] = lc
+                      # counter 0 = first frame of a transmission: open now, otherwise wait
+                      late_chg = ((lc[0] >= LATE_FRAMES) or ((data[34] & 0xFE) == 0))
+                      if (late_chg and (not lc[2])):
+                        late = True
+                        hc_ok = True
+                        gps_data = [0] * 20
+                        gps.gps_reset()
+                        ysfpayload.m_dest = data[24:34].decode()
+                        ysfpayload.m_source = data[14:24].decode()
+                        ysfpayload.m_uplink = ''
+                        ysfpayload.m_downlink = ''
+                    else:
+                      if ((FI == 0) and busy_other and (tx[0] == 0)):
+                        late_cnt[gw_tx[4]] = [0, time.time(), True]
+                      else:
+                        late_cnt.pop(gw_tx[4], None)
+                    start = ((FI == 0) or late)
                     if (FI == 0):  # header     
                       gps_data = [0] * (FT - 5) * 10
                       gps.gps_reset()
@@ -1259,7 +1311,7 @@ def RunServer(config):
                     
                     if tx_ok:
                        # DG-ID mangement
-                      if ((SQL in dgid_list) and (FI == 0)):
+                      if ((SQL in dgid_list) and (start or late_chg)):
                         if ((SQL != gw_tx[8]) and (gw_tx[9] == 0) and (sock[1] == 0)):  
                           printlog(1, 'Changed DG-ID for ' + gw_tx[2] + ' from ' + str(gw_tx[8]) + ' to ' + str(SQL))
                           gw_tx[8] = SQL
@@ -1270,9 +1322,9 @@ def RunServer(config):
                           else:
                             db.insert({'gateway': gw_tx[2], 'dgid':  str(SQL)})
                       else:
-                        if ((SQL != 0) and (FI == 0)):
+                        if ((SQL != 0) and start):
                           printlog(1, 'Invalid DG-ID (' + str(SQL) + ')') 
-                      if ((tx[0] == 0) and (id_corr != 0) and (FI == 0) and (SQL != 127) and ((dgid_busy == False) or (gw_tx[8] == dgid_local))): 
+                      if ((tx[0] == 0) and (id_corr != 0) and start and (SQL != 127) and ((dgid_busy == False) or (gw_tx[8] == dgid_local))): 
                         lock_tx.acquire()
                         tx[0] = id_corr
                         tx[1] = 0
@@ -1298,6 +1350,9 @@ def RunServer(config):
                           tx[9] = gw_tx[8]
                         lock_tx.release() 
                         STR.append(tx)
+                        if late:
+                          late_cnt.pop(gw_tx[4], None)
+                          printlog(1, '<' + str(tx[5]).zfill(7) + '> Stream opened without header (late entry)')
                         if (not hc_ok):
                           printlog(1, '<' + str(tx[5]).zfill(7) + '> Stream opened with invalid HC')  
                         if ((len(ysfpayload.m_dest) == 0) or (ysfpayload.m_dest == '**********')):  
