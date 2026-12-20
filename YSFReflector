@@ -194,7 +194,7 @@ def TimeoutNodi(cl):
         printlog(1, 'Removing ' + c[2].ljust(10) + ' (' + c[0] + ':' + str(c[1]) + ') disappeared')
         cl.remove(c)
       if bth:
-        printlog(1,c[2] + ' Back to Home at DG-ID ' + str(c[8]))
+        printlog(1,c[2] + ' Back to Home at DG-ID ' + str(c[8]) + ' (' + c[0] + ':' + str(c[1]) + ')')
 
 
 def TimeoutNodiJS(cl):
@@ -420,6 +420,8 @@ def homedb(f_home, t_reload, cli, dgid_list):
           if (g[0] == c[2]):
             found = True
             if (g[2] < 0):
+              if (c[8] != g[1]):
+                printlog(1, 'Changed DG-ID for ' + c[2] + ' from ' + str(c[8]) + ' to ' + str(g[1]) + ' (' + c[0] + ':' + str(c[1]) + ')')
               lock_nodi.acquire()
               c[12] = 0
               c[13] = 0
@@ -1313,7 +1315,7 @@ def RunServer(config):
                        # DG-ID mangement
                       if ((SQL in dgid_list) and (start or late_chg)):
                         if ((SQL != gw_tx[8]) and (gw_tx[9] == 0) and (sock[1] == 0)):  
-                          printlog(1, 'Changed DG-ID for ' + gw_tx[2] + ' from ' + str(gw_tx[8]) + ' to ' + str(SQL))
+                          printlog(1, 'Changed DG-ID for ' + gw_tx[2] + ' from ' + str(gw_tx[8]) + ' to ' + str(SQL) + ' (' + gw_tx[0] + ':' + str(gw_tx[1]) + ')')
                           gw_tx[8] = SQL
                           tx[16] = 1  # DG-ID change
                           tx[10] = 1  # local
@@ -1462,7 +1464,7 @@ def RunServer(config):
                   c[13] = config[34]
                   c[8] = opt_dg_i
                   lock_nodi.release()    
-                  printlog(1, 'Static DG-ID (' + opt_dg + ') via Options for ' + gw)
+                  printlog(1, 'Static DG-ID (' + opt_dg + ') via Options for ' + gw + ' (' + addr[0] + ':' + str(addr[1]) + ')')
     
       except Exception as e:
         printlog(1, 'Infinite loop error: ' + str(e))        
@@ -1523,7 +1525,7 @@ def hex_dump(data):
 
 ######## main ########
 
-version = '20260414'
+version = '20261220'
 
 if (len(sys.argv) != 2):
   print('Invalid Number of Arguments')
