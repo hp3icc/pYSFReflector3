@@ -15,6 +15,11 @@
 #    - Log YSFD frames received without a header or with an invalid length.
 #    - Log the gateway IP address and port when a stream is opened.
 #    - Wild-PTT protection disabled (ckeck_wild_ptt returns immediately).
+#    - Restore the YSF sync word in YSFD frames. The Peanut bridge sends it
+#      malformed and some bridges dropped its voice (only a short PTT was heard).
+#    - TimeoutTX: a stream lost at the same time it reaches the TX timeout no longer
+#      stops the thread (it was removed twice and the DG-ID could stay busy).
+#    - Callsign check accepts up to 4 letters after the number (e.g. VK3FABC).
 
 #    This program is free software: you can redistribute it and/or modify
 #    it under the terms of the GNU General Public License as published by
@@ -238,7 +243,7 @@ def TimeoutTX(stream, t_lock, r_lock, t_out, t_react, jsmess):
         type_ch = 'WD'
       jsmess.put('{"stream_end": "' + str(t[5]).zfill(7) + '", "type": "' + type_ch + '", "time": "' +  str(datetime.now(tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f'))[:-3] + '"}')
          
-    if (((time.time() - t[6]) > t_out) and (t[0] != 0)):       # Tx timeout
+    elif (((time.time() - t[6]) > t_out) and (t[0] != 0)):       # Tx timeout
       if (not inlist(BLK_TMP, t[3])):
         bisect.insort(BLK_TMP,t[3])  
         printlog(1, 'Timeout ' + t[3])
@@ -323,7 +328,7 @@ def canTrasmit(cs, re_en):
       return True
     if inlist(BLACK_LIST, call):
       return False
-    if (re.match(r'^\d?[A-Z]{1,2}\d{1,4}[A-Z]{1,3}$',call,re.IGNORECASE) and (len(call) <= 8)):
+    if (re.match(r'^\d?[A-Z]{1,2}\d{1,4}[A-Z]{1,4}$',call,re.IGNORECASE) and (len(call) <= 8)):
       return True
     else:
       return False  
@@ -1066,6 +1071,9 @@ def RunServer(config):
             s = sock[0]
             # printlog(1,'Socket ID: ' + str(sock[1]))
             data = sanitize_msg(data_ns)
+            # restore the YSF sync word (Peanut sends 4D71C9634D instead of D471C9634D)
+            if ((data[0:4] == b"YSFD") and (len(data) == 155)):
+              data = data[:35] + bytes.fromhex("d471c9634d") + data[40:]
             cmd = data[0:4]
             
             if debug == 1:
